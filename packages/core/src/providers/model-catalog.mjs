@@ -56,7 +56,9 @@ export const PROVIDER_CATALOG = {
       },
     ],
     models: [
-      { id: "qwen3.8-max", label: "Qwen3.8 Max", sub: "актуальная флагманская модель", reasoning: true, vision: true, search: true },
+      { id: "qwen4-max", label: "Qwen4 Max", sub: "2.4T MoE флагман, 1M контекст, native multimodal", reasoning: true, vision: true, search: true },
+      { id: "qwen4-max-fast", label: "Qwen4 Max · Fast", sub: "Qwen4 Max без thinking (режим «Быстрый»)", apiModel: "qwen4-max", vision: true, search: true },
+      { id: "qwen3.8-max", label: "Qwen3.8 Max", sub: "предыдущая флагманская модель", reasoning: true, vision: true, search: true },
       { id: "qwen3.8-max-fast", label: "Qwen3.8 Max · Fast", sub: "то же ядро, thinking выключен (режим «Быстрый»)", apiModel: "qwen3.8-max", vision: true, search: true },
       { id: "qwen3.7-plus", label: "Qwen3.7 Plus", sub: "default, актуальный web-default" },
       { id: "qwen3.7-max", label: "Qwen3.7 MAX", sub: "мощнее, может требовать доступ" },

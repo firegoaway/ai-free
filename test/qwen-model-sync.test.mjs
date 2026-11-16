@@ -56,4 +56,12 @@ describe("Qwen live model catalog", () => {
   it("keeps search enabled when the live catalog is temporarily unavailable", () => {
     assert.equal(qwenLiveModelSupportsSearch(null, "qwen3.7-plus"), true);
   });
+
+  it("accepts Qwen4 models with video modality", () => {
+    const models = normalizeQwenWebModels([
+      liveModel("qwen4-max", { search: true, modality: ["text", "image", "video"] }),
+    ]);
+    assert.equal(models.length, 1);
+    assert.equal(models[0].id, "qwen4-max");
+  });
 });

@@ -267,6 +267,7 @@ export class QwenChatClient {
     // принудительно переносим историю в context-файл — реальный предел Qwen
     // плавает ниже thresholdChars, сплит по факту ошибки спасает запрос.
     forceContextFile = false,
+    reasoning_effort = null,
   }) {
     const startedAt = Date.now();
     providerLogger.info("provider.qwen.request", {
@@ -281,7 +282,7 @@ export class QwenChatClient {
     try {
       const result = await this.#completeWithRecovery({
         chatId, prompt, parentId, thinking, search, onText, onThinking, model,
-        allowNewChatRecovery, autoRetry, forceContextFile,
+        allowNewChatRecovery, autoRetry, forceContextFile, reasoning_effort,
       });
       // Output-лимит Qwen (~1k токенов на длинном контексте) обрывает
       // ```tool_calls блок посреди JSON (инцидент 2026-10-23: write_file
@@ -386,6 +387,7 @@ export class QwenChatClient {
     allowNewChatRecovery,
     autoRetry,
     forceContextFile = false,
+    reasoning_effort = null,
   }) {
     const round = await this.#completionRound({
       chatId,
@@ -397,6 +399,7 @@ export class QwenChatClient {
       onThinking,
       model,
       forceContextFile,
+      reasoning_effort,
     });
 
     // Успех — отдаём как есть. Оба состояния ниже означают, что сохранённая
@@ -456,6 +459,7 @@ export class QwenChatClient {
           onText,
           onThinking,
           model,
+          reasoning_effort,
         });
         if (!recovered.chatInProgressStuck && !recovered.invalidParentStuck) {
           return {
@@ -502,6 +506,7 @@ export class QwenChatClient {
     onThinking,
     model,
     forceContextFile = false,
+    reasoning_effort = null,
   }) {
     // Большой промпт → файл-вложение context.txt (аналог вставки большого
     // текста в поле ввода веб-интерфейса). Антибот Qwen при промпте свыше
@@ -542,6 +547,7 @@ export class QwenChatClient {
       thinking,
       search,
       files: contextFiles,
+      reasoning_effort,
     });
 
     const headers = {

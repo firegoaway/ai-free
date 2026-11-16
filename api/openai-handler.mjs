@@ -402,6 +402,7 @@ async function handleChatCompletions(req, res) {
     toolCount: Array.isArray(body.tools) ? body.tools.length : 0,
     messageCount: messages.length,
   });
+  const reasoning_effort = String(body?.reasoning_effort ?? body?.reasoning?.effort ?? "").toLowerCase() || null;
   const images = extractOpenAIChatImages(messages);
 
   if (images.length && mapping.provider === "qwen") {
@@ -429,6 +430,7 @@ async function handleChatCompletions(req, res) {
             thinking,
             search,
             tools: body.tools,
+            reasoning_effort,
             createChat: (currentClient) => currentClient.createChat({ model: mapping.model, title: "API request" }),
             refreshClient: makeQwenAccountRefreshClient(qwenAccountId),
           });
@@ -443,7 +445,7 @@ async function handleChatCompletions(req, res) {
         const chatId = await client.createChat({ model: mapping.model, title: "API request" });
         logQwenTiming(nonStreamRequestId, "create_chat_done", { attempt: accountAttempt, create_chat_ms: 0 });
         logQwenTiming(nonStreamRequestId, "completion_start", { attempt: accountAttempt });
-        const result = await client.complete({ chatId, prompt, thinking, search, model: mapping.model });
+        const result = await client.complete({ chatId, prompt, thinking, search, model: mapping.model, reasoning_effort });
         logQwenTiming(nonStreamRequestId, "completion_done", {
           attempt: accountAttempt,
           completion_ms: 0,
@@ -1236,6 +1238,7 @@ export async function handleQwenStream(client, chatId, prompt, modelName, model,
   tools = [],
   accountId = null,
   getClientForAccount = null,
+  reasoning_effort = null,
 } = {}) {
   res.statusCode = 200;
   res.setHeader("Content-Type", "text/event-stream");
@@ -1337,6 +1340,7 @@ export async function handleQwenStream(client, chatId, prompt, modelName, model,
               search,
               model,
               forceContextFile,
+              reasoning_effort,
               onText: onDelta,
               // Thinking-дельты (phase:"think") → parser.onThinking →
               // SSE reasoning_content. Фабрикация-гейт и фильтры <think>

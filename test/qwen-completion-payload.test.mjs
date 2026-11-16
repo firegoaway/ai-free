@@ -19,4 +19,17 @@ describe("qwen completion payload", () => {
     assert.equal(body.messages[0].feature_config.thinking_enabled, false);
     assert.deepEqual(body.messages[0].extra, { meta: { subChatType: "t2t" } });
   });
+
+  it("maps reasoning_effort to feature_config for Qwen4", () => {
+    const body = buildQwenCompletionPayload({
+      chatId: "chat-2",
+      prompt: "hi",
+      model: "qwen4-max",
+      thinking: true,
+      search: false,
+      reasoningEffort: "high",
+    });
+    assert.equal(body.messages[0].feature_config.thinking_enabled, true);
+    assert.equal(body.messages[0].feature_config.reasoning_effort, "high");
+  });
 });

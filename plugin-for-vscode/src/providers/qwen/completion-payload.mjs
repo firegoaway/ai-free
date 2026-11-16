@@ -10,11 +10,14 @@ export function buildQwenCompletionPayload({
   thinking = false,
   search = false,
   files = null,
+  reasoning_effort = null,
+  reasoningEffort = null,
 } = {}) {
   const fid = randomUUID();
   const assistantFid = randomUUID();
   const timestamp = Math.floor(Date.now() / 1000);
   const enableThinking = Boolean(thinking);
+  const effort = reasoning_effort || reasoningEffort;
 
   return {
     stream: true,
@@ -43,7 +46,11 @@ export function buildQwenCompletionPayload({
           research_mode: "normal",
           auto_search: Boolean(search),
           ...(enableThinking
-            ? { thinking_mode: "Auto", thinking_format: "summary" }
+            ? {
+                thinking_mode: effort === "xhigh" ? "xhigh" : (effort === "high" ? "High" : "Auto"),
+                thinking_format: "summary",
+                ...(effort ? { reasoning_effort: effort } : {}),
+              }
             : {}),
         },
         extra: {
