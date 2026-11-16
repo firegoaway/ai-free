@@ -60,7 +60,14 @@ export const PROVIDER_CATALOG = {
       { id: "qwen4-max-fast", label: "Qwen4 Max · Fast", sub: "Qwen4 Max без thinking (режим «Быстрый»)", apiModel: "qwen4-max", vision: true, search: true },
       { id: "qwen3.8-max", label: "Qwen3.8 Max", sub: "предыдущая флагманская модель", reasoning: true, vision: true, search: true },
       { id: "qwen3.8-max-fast", label: "Qwen3.8 Max · Fast", sub: "то же ядро, thinking выключен (режим «Быстрый»)", apiModel: "qwen3.8-max", vision: true, search: true },
-      { id: "qwen3.7-plus", label: "Qwen3.7 Plus", sub: "default, актуальный web-default" },
+      // Omni-Flash: thinking/vision/audio/video есть, capability search отсутствует
+      // (телеметрия /api/v2/models/ 16.11) — явный search:false = подтверждённое
+      // отсутствие capability (гейт блокирует); undefined у остальных моделей =
+      // «не проверено», поиск не блокируем.
+      { id: "qwen3.8-omni-flash", label: "Qwen3.8 Omni Flash", sub: "нативная мультимодальная: текст, изображения, аудио, видео", reasoning: true, vision: true, search: false },
+      { id: "qwen3.8-omni-flash-fast", label: "Qwen3.8 Omni Flash · Fast", sub: "то же ядро, thinking выключен (режим «Быстрый»)", apiModel: "qwen3.8-omni-flash", vision: true, search: false },
+      { id: "qwen3.7-plus", label: "Qwen3.7 Plus", sub: "default, актуальный web-default", reasoning: true, vision: true, search: true },
+      { id: "qwen3.7-plus-fast", label: "Qwen3.7 Plus · Fast", sub: "то же ядро, thinking выключен (режим «Быстрый»)", apiModel: "qwen3.7-plus", vision: true, search: true },
       { id: "qwen3.7-max", label: "Qwen3.7 MAX", sub: "мощнее, может требовать доступ" },
       { id: "qwen-latest-series-invite-beta-v24", label: "Qwen3.7 Max Preview", sub: "актуальный preview max" },
       { id: "qwen-latest-series-invite-beta-v16", label: "Qwen3.7 Plus Preview", sub: "актуальный preview plus" },
@@ -114,6 +121,10 @@ export const OPENAI_COMPAT_MODELS = Object.values(PROVIDER_CATALOG).flatMap((pro
     label: model.label,
     reasoning: model.reasoning === true,
     vision: model.vision === true,
+    // Неизвестная capability search остаётся undefined: статический каталог
+    // может отставать от живого, молча гасить поиск нельзя — searchEnabledForModel
+    // блокирует только явный false (подтверждённое отсутствие capability).
+    ...(model.search === undefined ? {} : { search: model.search === true }),
     legacy: model.legacy === true,
   })),
 );

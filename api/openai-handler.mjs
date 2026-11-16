@@ -367,6 +367,7 @@ async function handleChatCompletions(req, res) {
         label: liveModel.label,
         reasoning: fast ? false : liveModel.reasoning === true,
         vision: liveModel.vision === true,
+        search: liveModel.search === true,
       };
     }
   }
@@ -395,14 +396,14 @@ async function handleChatCompletions(req, res) {
     modelName,
     mapping,
   );
-  const search = requestSearchEnabled(body);
+  const search = searchEnabledForModel(body, mapping);
   const prompt = search ? withWebSearchInstruction(basePrompt) : basePrompt;
   const thinking = resolveAdaptiveThinking({
     thinking: requestThinkingEnabled(body, mapping),
     toolCount: Array.isArray(body.tools) ? body.tools.length : 0,
     messageCount: messages.length,
   });
-  const reasoning_effort = String(body?.reasoning_effort ?? body?.reasoning?.effort ?? "").toLowerCase() || null;
+  const reasoning_effort = requestReasoningEffort(body);
   const images = extractOpenAIChatImages(messages);
 
   if (images.length && mapping.provider === "qwen") {
@@ -859,8 +860,9 @@ async function handleResponses(req, res) {
   const messages = responsesInputToMessages(body.input);
   if (!messages.length) return sendError(res, 400, "Missing 'input' field");
   const options = {
-    search: requestSearchEnabled(body),
+    search: searchEnabledForModel(body, mapping),
     thinking: requestThinkingEnabled(body, mapping),
+    reasoning_effort: requestReasoningEffort(body),
   };
   const basePrompt = buildPromptFromChatBody({ messages, tools: toolsForModelPrompt(body.tools) }, modelName, mapping);
   const prompt = options.search ? withWebSearchInstruction(basePrompt) : basePrompt;
@@ -907,8 +909,9 @@ async function handleAnthropicMessages(req, res) {
 
   const tools = toolsForModelPrompt(anthropicToolsToOpenAITools(body.tools));
   const options = {
-    search: requestSearchEnabled(body),
+    search: searchEnabledForModel(body, mapping),
     thinking: requestThinkingEnabled(body, mapping),
+    reasoning_effort: requestReasoningEffort(body),
   };
   const basePrompt = buildPromptFromChatBody({ messages, tools }, modelName, mapping);
   const prompt = options.search ? withWebSearchInstruction(basePrompt) : basePrompt;
@@ -927,7 +930,7 @@ async function handleAnthropicMessages(req, res) {
   }
 }
 
-async function completeText(mapping, prompt, { thinking = false, search = false } = {}) {
+async function completeText(mapping, prompt, { thinking = false, search = false, reasoning_effort = null } = {}) {
   if (mapping.provider === "qwen") {
     const runQwen = async (client) => {
       const chatId = await client.createChat({ model: mapping.model, title: "Responses API request" });
@@ -937,6 +940,7 @@ async function completeText(mapping, prompt, { thinking = false, search = false 
         thinking,
         search,
         model: mapping.model,
+        reasoning_effort,
       });
       return result.text || "";
     };
@@ -1954,10 +1958,17 @@ function detectToolFabrication(text) {
   return /\bdoes not exists?\b|инструмент[а-яё]*[^\n.]{0,80}(недоступн|сломан|не\s*работа|не\s+существ|не\s+отвеча)|tool\s+execution\s+backend[^\n.]{0,80}недоступн|tools?\s+(are\s+)?(broken|unavailable|failing|not\s+responding)|не\s+могу\s+(вызв?ать|использовать)\s+инструмент|(система|сервис)[^\n.]{0,40}не\s+отвеча[^\n.]{0,40}(инструмент|запрос)/i.test(head);
 }
 
+// Единый экстрактор глубины рассуждений для всех трёх API-путей
+// (chat/responses/anthropic): явный reasoning_effort приоритетнее
+// reasoning.effort; пустое значение → null (глубину выбирает сама модель).
+export function requestReasoningEffort(body) {
+  return String(body?.reasoning_effort ?? body?.reasoning?.effort ?? "").toLowerCase() || null;
+}
+
 export function requestThinkingEnabled(body, mapping = null) {
   // Явное понижение из OpenAI-совместимого reasoning_effort (Hermes
   // agent.reasoning_effort) имеет приоритет над флагом модели.
-  const effort = String(body?.reasoning_effort ?? body?.reasoning?.effort ?? "").toLowerCase();
+  const effort = requestReasoningEffort(body);
   if (effort === "none" || effort === "minimal" || effort === "low") return false;
   return Boolean(
     body?.thinking === true ||
@@ -1995,6 +2006,18 @@ export function requestSearchEnabled(body) {
     body?.metadata?.web_search === true ||
     hasNativeWebSearchTool(body?.tools)
   );
+}
+
+// Гейт поиска по возможностям модели: qwen3.8-omni-flash не имеет capability
+// search (телеметрия /api/v2/models/ 16.11) — auto_search:true для неё включать
+// нельзя даже при явном запросе клиента. Неизвестная capability (undefined)
+// не блокирует: статический каталог может отставать от живого.
+// Гейт только для Qwen: у DeepSeek/ChatGPT поиск — промпт-инструкция, а не
+// per-model capability, и отсутствие флага search в их каталоге (теперь он
+// всегда false в плоском списке) не должно выключать поиск.
+export function searchEnabledForModel(body, mapping = null) {
+  if (mapping?.provider === "qwen" && mapping.search === false) return false;
+  return requestSearchEnabled(body);
 }
 
 function hasNativeWebSearchTool(tools) {

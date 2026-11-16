@@ -32,4 +32,25 @@ describe("qwen completion payload", () => {
     assert.equal(body.messages[0].feature_config.thinking_enabled, true);
     assert.equal(body.messages[0].feature_config.reasoning_effort, "high");
   });
+
+  it("keeps thinking_mode Auto for every effort (verified web payloads)", () => {
+    // Телеметрия 16.11: SPA шлёт thinking_mode:"Auto" во всех 43 payload'ах;
+    // глубина задаётся полем reasoning_effort, не значением thinking_mode.
+    for (const effort of ["low", "medium", "high", "xhigh"]) {
+      const body = buildQwenCompletionPayload({
+        chatId: "chat-3", prompt: "hi", model: "qwen4-max", thinking: true, reasoning_effort: effort,
+      });
+      assert.equal(body.messages[0].feature_config.thinking_mode, "Auto", `effort=${effort}`);
+      assert.equal(body.messages[0].feature_config.reasoning_effort, effort);
+    }
+  });
+
+  it("omits thinking fields when thinking is disabled", () => {
+    const body = buildQwenCompletionPayload({
+      chatId: "chat-4", prompt: "hi", model: "qwen3.8-omni-flash", thinking: false, reasoning_effort: "high",
+    });
+    assert.equal(body.messages[0].feature_config.thinking_enabled, false);
+    assert.equal(Object.hasOwn(body.messages[0].feature_config, "thinking_mode"), false);
+    assert.equal(Object.hasOwn(body.messages[0].feature_config, "reasoning_effort"), false);
+  });
 });

@@ -6,17 +6,17 @@ import {
   qwenLiveModelSupportsSearch,
 } from "../src/providers/qwen/model-sync.mjs";
 
-function liveModel(id, { search = false, modality = ["text"] } = {}) {
+function liveModel(id, { search = false, modality = ["text"], visitor = true, thinking = true } = {}) {
   return {
     id,
     name: id,
     info: {
       is_active: true,
-      is_visitor_active: true,
+      is_visitor_active: visitor,
       meta: {
         chat_type: ["t2t"],
         modality,
-        capabilities: { thinking: true, search },
+        capabilities: { thinking, search },
       },
     },
   };
@@ -63,5 +63,24 @@ describe("Qwen live model catalog", () => {
     ]);
     assert.equal(models.length, 1);
     assert.equal(models[0].id, "qwen4-max");
+  });
+
+  it("accepts logged-in-only models with is_visitor_active=false (omni, qwen4)", () => {
+    // Телеметрия 16.11: qwen3.8-omni-flash и qwen4-max имеют is_visitor_active:false,
+    // но is_active:true — для залогиненного пула они обязаны попадать в live-каталог.
+    const models = normalizeQwenWebModels([
+      liveModel("qwen3.8-omni-flash", { visitor: false, modality: ["text", "image", "video", "audio"] }),
+      liveModel("qwen4-max", { visitor: false, search: true, modality: ["text", "image", "video"] }),
+    ]);
+    assert.deepEqual(models.map((m) => m.id), ["qwen3.8-omni-flash", "qwen4-max"]);
+  });
+
+  it("omni-flash keeps thinking and disables search when capability absent", () => {
+    const models = normalizeQwenWebModels([
+      liveModel("qwen3.8-omni-flash", { visitor: false, modality: ["text", "image", "video", "audio"] }),
+    ]);
+    assert.equal(models[0].reasoning, true);
+    assert.equal(models[0].search, false);
+    assert.equal(qwenLiveModelSupportsSearch({ models }, "qwen3.8-omni-flash"), false);
   });
 });

@@ -47,7 +47,9 @@ export function buildQwenCompletionPayload({
           auto_search: Boolean(search),
           ...(enableThinking
             ? {
-                thinking_mode: effort === "xhigh" ? "xhigh" : (effort === "high" ? "High" : "Auto"),
+                // SPA шлёт thinking_mode:"Auto" при любой глубине (телеметрия
+                // 16.11: 43/43 payload'ов); глубину задаёт reasoning_effort.
+                thinking_mode: "Auto",
                 thinking_format: "summary",
                 ...(effort ? { reasoning_effort: effort } : {}),
               }

@@ -20,7 +20,8 @@ export function normalizeQwenWebModels(rawModels) {
         model?.id
         && /^qwen[a-z0-9._-]+$/i.test(String(model.id))
         && info.is_active === true
-        && info.is_visitor_active === true
+        // is_visitor_active=false = модель только для залогиненных (omni-flash,
+        // qwen4-max по телеметрии 16.11). Пул всегда залогинен — не фильтруем.
         && chatTypes.includes("t2t")
         && modality.includes("text")
       );
