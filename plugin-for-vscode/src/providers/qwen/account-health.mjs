@@ -4,7 +4,7 @@
 // health-check по статусу воскрешал мёртвые аккаунты через markValid.
 // Поэтому: эндпоинт /chats (требует auth) + парсинг тела.
 
-import { loadAccounts, markRateLimited, markQwenAuthFailure, saveAccounts } from "./account-store.mjs";
+import { loadAccounts, markRateLimited, markQwenAuthRevoked, saveAccounts } from "./account-store.mjs";
 
 // exp из JWT-клейма (payload base64url) — 0 при мусоре.
 function tokenExpOf(token) {
@@ -50,7 +50,11 @@ export function classifyQwenHealthResponse(status, bodyText) {
  * - OK НЕ выводит из кулдауна (resetAt нетронут) — чтение /chats
  *   работает даже у зафлагованных аккаунтов, это ничего не доказывает
  *   про пишущие операции (инциденты RGV587). invalid снимается.
- * - UNAUTHORIZED при живом JWT → кулдаун (риск-флаг), при мёртвом → invalid.
+ * - UNAUTHORIZED → invalid (сессия отозвана сервером — инцидент 2026-11-29:
+ *   access-JWT может быть формально «жив» (exp в будущем), но refresh-токен
+ *   отозван и SPA-минт невозможен; живой exp не доказывает живую сессию.
+ *   Кулдаун-семантика «риск-флага» осталась в markQwenAuthFailure для
+ *   runtime 401 из completions-пути, где повторная попытка осмысленна).
  * - ERROR → состояние не меняется (WAF/сеть/таймаут не лечат и не калечат).
  */
 export function applyQwenHealthVerdict(accountId, verdict, { hours } = {}) {
@@ -65,7 +69,7 @@ export function applyQwenHealthVerdict(accountId, verdict, { hours } = {}) {
     return;
   }
   if (verdict === "UNAUTHORIZED") {
-    markQwenAuthFailure(accountId);
+    markQwenAuthRevoked(accountId);
     return;
   }
   if (verdict === "RATELIMIT") {

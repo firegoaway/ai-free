@@ -151,19 +151,48 @@ export function throwIfQwenSessionExpiredFromHttp(status, text, context) {
 
 export function throwIfQwenSessionExpiredFromAssistantText(text, context = "") {
   const msg = String(text || "");
-  if (!isQwenSessionExpiredText(msg) && !isQwenSessionExpiredCode(extractCodeFromUserMessage(msg), msg)) {
-    return;
+  // Prose-guard (инцидент 2026-11-29): assistant-текст — это проза модели.
+  // isQwenSessionExpiredCode матчит «unauthorized access» / «session
+  // management» в РЕАЛЬНОМ ответе модели (стрим дошёл до finished) и
+  // выбрасывал успешный ответ как «Сессия устарела». Auth-блобы от Qwen
+  // короткие и однострочные: длинный/многострочный текст — всегда проза,
+  // классифицировать его как auth-сбой нельзя.
+  const looksLikeProse = msg.length > 300 || /\n/.test(msg.slice(0, 300));
+  if (!looksLikeProse) {
+    if (!isQwenSessionExpiredText(msg) && !isQwenSessionExpiredCode(extractCodeFromUserMessage(msg), msg)) {
+      return;
+    }
+    throw createQwenSessionExpiredError({
+      code: extractCodeFromUserMessage(msg) || "session_expired",
+      details: msg.slice(0, 300),
+      context,
+    });
   }
-  throw createQwenSessionExpiredError({
-    code: extractCodeFromUserMessage(msg) || "session_expired",
-    details: msg.slice(0, 300),
-    context,
-  });
+  return;
 }
 
 function extractCodeFromUserMessage(text) {
   const m = String(text || "").match(/\(([^)]+)\):/);
   return m?.[1] || "";
+}
+
+// Auth-навигационная ошибка (инцидент 2026-11-29). При отозванной сессии SPA
+// редиректит страницу на логин во время fetch → Playwright кидает «Execution
+// context was destroyed» без auth-маркеров в тексте. Если auth-reload уже
+// провалился (refresh: «Токен отозван»), оборачиваем навигационную ошибку
+// этим конструктором — ротация и маркировка понимают её как auth-сбой.
+export function createQwenAuthNavError({ context = "", cause = "" } = {}) {
+  const err = new Error(
+    `Qwen ${context || "запрос"}: сессия отозвана (SPA ушёл на страницу входа во время запроса${cause ? `; причина: ${String(cause).slice(0, 120)}` : ""}) — аккаунт требует перелогина`,
+  );
+  err.name = "QwenAuthNavError";
+  err.isAuthError = true;
+  err.isQwenAuthNavError = true;
+  return err;
+}
+
+export function isQwenAuthNavError(error) {
+  return Boolean(error && (error.isQwenAuthNavError === true));
 }
 
 export function extractQwenErrorFields(parsed) {

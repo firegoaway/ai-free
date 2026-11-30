@@ -14,6 +14,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { QWEN_BASE_URL } from "./config.mjs";
 
 export const QWEN_LOGINS_FILE = process.env.QWEN_LOGINS_FILE || "logins.txt";
 
@@ -85,7 +86,7 @@ async function humanType(page, selector, text) {
 // Принять cookie-баннер, если показан.
 async function acceptCookieBanner(page) {
   try {
-    const btn = page.locator("button", { hasText: "Принять все файлы cookie" }).first();
+    const btn = page.locator(cookieBannerButtonLocator()).first();
     await btn.click({ timeout: 2500 });
     await humanPause(400, 900);
   } catch {
@@ -172,6 +173,26 @@ export async function autoLoginQwenAccount(account, { headless = true, log = con
   return result;
 }
 
+// Селекторы формы логина. Инцидент 2026-11-29: Qwen рендерит форму в RU ИЛИ
+// EN (язык плавает по GeoIP/AB) — жёсткие «Войти»/«Log in» падали на
+// locator.waitFor Timeout у 19 из 20 слотов. Все текстовые локаторы —
+// bilingual. Экспортированы для тестов.
+export function loginButtonLocator() {
+  return 'button:has-text("Войти"), button:has-text("Log in")';
+}
+export function passwordModeButtonLocator() {
+  return 'button:has-text("Войти с паролем"), button:has-text("Log in with a password")';
+}
+export function cookieBannerButtonLocator() {
+  return 'button:has-text("Принять все файлы cookie"), button:has-text("Accept all cookies"), button:has-text("Accept all files cookie")';
+}
+
+// Дошли ли до формы логина: URL ушёл на /auth или email-инпут отрисовался.
+// Экспортировано для тестов.
+export function loginEntryReached({ url = "", emailCount = 0 } = {}) {
+  return Boolean(String(url).includes("/auth") || emailCount > 0);
+}
+
 // Шаги логина на открытой странице / или /auth.
 async function performQwenLogin(page, email, password, { log } = {}) {
   await page.waitForLoadState("domcontentloaded");
@@ -182,27 +203,42 @@ async function performQwenLogin(page, email, password, { log } = {}) {
   // 1) Уже залогинен? (JWT мог появиться между вайпом и goto)
   //    Проверяем через localStorage — если токен есть, выходим.
   //    (loginQwenAndSave с clearSession гарантирует отсутствие старого.)
-  // 2) Кнопка «Войти» на главной
-  const loginBtn = page.locator("button", { hasText: "Войти" }).first();
-  try {
-    await loginBtn.waitFor({ state: "visible", timeout: 8000 });
-  } catch {
-    // Может быть на /auth уже — продолжаем
+  // 2) Кнопка «Войти»/«Log in» на главной. Инцидент 2026-11-29: кнопка
+  // отрисовывается ДО гидратации SPA — ранний клик уходит в пустоту, URL
+  // не меняется, дальше всё падает на email-input Timeout. Кликаем с
+  // ретраем до фактического перехода на форму (loginEntryReached).
+  const emailInput = page.locator('input[name="email"]').first();
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const loginBtn = page.locator(loginButtonLocator()).first();
+    try {
+      await loginBtn.waitFor({ state: "visible", timeout: 8_000 });
+    } catch {
+      // Может быть на /auth уже — клик не нужен
+    }
+    for (let t = 0; t < 5; t += 1) {
+      if (loginEntryReached({ url: page.url(), emailCount: await emailInput.count().catch(() => 0) })) break;
+      await new Promise((r) => setTimeout(r, 1_000));
+    }
+    if (loginEntryReached({ url: page.url(), emailCount: await emailInput.count().catch(() => 0) })) break;
+    if (await loginBtn.isVisible().catch(() => false)) {
+      await loginBtn.click({ delay: randInt(40, 110) });
+    }
+    await humanPause(1200, 2400);
+    if (loginEntryReached({ url: page.url(), emailCount: await emailInput.count().catch(() => 0) })) break;
   }
-  if (await loginBtn.isVisible().catch(() => false)) {
-    await loginBtn.click({ delay: randInt(40, 110) });
-    await humanPause();
+  if (!loginEntryReached({ url: page.url(), emailCount: await emailInput.count().catch(() => 0) })) {
+    // Последний шанс: прямой переход на /auth (SPA-роутер честно откроет форму).
+    await page.goto(QWEN_BASE_URL + "/auth", { waitUntil: "domcontentloaded" }).catch(() => {});
   }
 
-  // 3) Поле email на /auth
-  const emailInput = page.locator('input[name="email"]').first();
+  // 3) Поле email на /auth (emailInput объявлен выше в retry-цикле шага 2)
   await emailInput.waitFor({ state: "visible", timeout: 15_000 });
   await humanPause(600, 1400);
   await humanType(page, 'input[name="email"]', email);
   await humanPause();
 
-  // 4) «Войти с паролем»
-  const byPassword = page.locator("button", { hasText: "Войти с паролем" }).first();
+  // 4) «Войти с паролем» / «Log in with a password»
+  const byPassword = page.locator(passwordModeButtonLocator()).first();
   await byPassword.click({ delay: randInt(40, 110) });
   await humanPause(900, 1900);
 
@@ -212,8 +248,8 @@ async function performQwenLogin(page, email, password, { log } = {}) {
   await humanType(page, 'input[name="password"]', password);
   await humanPause(500, 1200);
 
-  // 6) Кнопка «Войти» (submit)
-  const submitBtn = page.locator("button", { hasText: "Войти" }).first();
+  // 6) Кнопка «Войти»/«Log in» (submit)
+  const submitBtn = page.locator(loginButtonLocator()).first();
   await submitBtn.click({ delay: randInt(40, 110) });
 
   // 7) Ждём ухода с /auth (до 60с): либо чат, либо ошибка/капча.

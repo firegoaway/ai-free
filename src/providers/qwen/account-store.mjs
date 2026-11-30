@@ -131,6 +131,21 @@ export function markQwenAuthFailure(id, { cooldownMs = 6 * 3600 * 1000, now = Da
   return true;
 }
 
+// Health-путь UNAUTHORIZED: сессия отозвана сервером (телеметрия 2026-11-29:
+// refresh отвечает «Токен отозван» при формально живом exp access-JWT).
+// Живой exp не доказывает живую сессию → честный invalid, слот уходит в
+// перелогин (меню/автологин ищут invalid). Без риска ложных инвалидаций:
+// вердикт ставит только health-check, уже получивший Unauthorized от /chats.
+export function markQwenAuthRevoked(id) {
+  const accounts = loadAccounts();
+  const idx = accounts.findIndex((a) => a.id === id);
+  if (idx === -1) return false;
+  accounts[idx].invalid = true;
+  accounts[idx].resetAt = null;
+  saveAccounts(accounts);
+  return true;
+}
+
 export function markValid(id, updates = {}) {
   const accounts = loadAccounts();
   const idx = accounts.findIndex((a) => a.id === id);

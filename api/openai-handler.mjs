@@ -33,7 +33,7 @@ import { closingFenceIndex, extractBareToolCalls, formatCompactTools, normalizeT
 import { repairToolCallJsonWithLlm } from "./tool-call-llm-repair.mjs";
 import { createThinkTagFilter, createToolErrorChipFilter, stripThinkBlocks, stripToolErrorChips } from "./think-filter.mjs";
 import { readChatGPTAuth } from "../src/providers/chatgpt/auth-files.mjs";
-import { getAvailableAccount, hasAvailableAccounts, markAccountCooldown, markRateLimited, markInvalid, markQwenAuthFailure } from "../src/providers/qwen/account-store.mjs";
+import { getAvailableAccount, hasAvailableAccounts, markAccountCooldown, markRateLimited, markInvalid, markQwenAuthFailure, markQwenAuthRevoked } from "../src/providers/qwen/account-store.mjs";
 import { startQwenPoolPunishCooldown } from "../src/providers/qwen/request-pacing.mjs";
 import { resolveAccountForUser } from "../src/providers/qwen/session-router.mjs";
 import { CHATGPT_AUTH_FILE } from "../src/providers/chatgpt/config.mjs";
@@ -59,6 +59,7 @@ const qwenClients = new Map(); // accountId -> client
 // Ленивый singleton DeepSeek-клиента — переиспользуем через все вызовы API.
 let deepseekClient = null;
 function isQwenAuthErrorByMessage(error) {
+  if (error?.isQwenAuthNavError) return true; // отозванная сессия: SPA ушёл на /auth (2026-11-29)
   return /unauthorized|not.?logged|login required|token.?expired|session.?expired|invalid.?token|sign.?in/i.test(String(error?.message || ""));
 }
 
@@ -94,6 +95,13 @@ function isAccountSwitchEligibleError(error) {
 function markQwenAccountOnUpstreamError(accountId, error) {
   if (!accountId || accountId === 'default') return;
   try {
+    // QwenAuthNavError = отозванная сессия, ПОДТВЕРЖДЁННАЯ SPA-редиректом на
+    // /auth: SPA-refresh уже не сработал, кулдаун вернёт труп в ротацию.
+    // Честный invalid — слот уходит в перелогин (инцидент 2026-11-29).
+    if (error?.isQwenAuthNavError) {
+      markQwenAuthRevoked(accountId);
+      return;
+    }
     if (isQwenAuthErrorByMessage(error)) {
       // 401 при живом JWT = риск-флаг провайдера (RGV587-класс): кулдаун
       // вместо invalid, аккаунт вернётся сам. Просроченный JWT -> invalid.

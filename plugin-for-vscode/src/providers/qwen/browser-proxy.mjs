@@ -23,6 +23,7 @@ import { resolveQwenStreamTimeouts } from "./stream-timeouts.mjs";
 import { isQwenPunishResponse, startQwenPunishCooldown, clearQwenPunishCooldown, createQwenPunishError, qwenAntibotCooldownRemainingMs } from "./request-pacing.mjs";
 import { resolveBaxiaSolverConfig, trySolveBaxiaOnPage, isBaxiaPunishUrl, isBaxiaNavigationError, isBaxiaGuardedUrl } from "./baxia-solver.mjs";
 import { shouldRecordTelemetry, createTelemetryRecorder } from "./telemetry-recorder.mjs";
+import { createQwenAuthNavError } from "./session-errors.mjs";
 
 const proxyContexts = new Map(); // accountId -> { promise }
 const QWEN_NAV_TIMEOUT_MS = Number(process.env.QWEN_NAV_TIMEOUT_MS || 90_000);
@@ -424,6 +425,19 @@ async function createProxy({ accountId, debug }) {
     }).catch(() => {});
   }
 
+  // Отозванная сессия (инцидент 2026-11-29): после reload SPA редиректит на
+  // /auth (страницу входа) — JWT не минтится, любые фетчи будут падать
+  // навигацией. Используется в transient-ветках: ретрай на мёртвой сессии
+  // бессмыслен, эскалируем auth-ошибку для ротации/маркировки.
+  async function workerOnLoginPage(worker) {
+    try {
+      const url = worker.page?.url?.() || "";
+      return /\/auth\b/.test(String(url));
+    } catch {
+      return false;
+    }
+  }
+
   if (debug) {
     // Фильтр шума: console.groupEnd с именем «Error» из Qwen-овского JS (это
     // просто метка группы, не реальная ошибка), Mixed Content для favicon,
@@ -729,6 +743,10 @@ async function createProxy({ accountId, debug }) {
         if (result.status !== 0 || attempt === attempts - 1) break;
         if (debug) console.log(`[qwen-proxy:${worker.label}] fetch failed before HTTP response; reloading page and retrying`);
         await reloadWorker(worker);
+        // Отозванная сессия: SPA ушёл на /auth — ретрай бессмыслен.
+        if (await workerOnLoginPage(worker)) {
+          throw createQwenAuthNavError({ context: "fetch", cause: "redirect на /auth после reload" });
+        }
       } catch (error) {
         lastError = error;
         // Baxia punish-НАВИГАЦИЯ: страница ушла на /_____tmd_____/punish во
@@ -752,6 +770,10 @@ async function createProxy({ accountId, debug }) {
         try {
           if (isClosedBrowserError(error)) await recreateWorkerPage(worker);
           else await reloadWorker(worker);
+          // Отозванная сессия: SPA ушёл на /auth — ретрай бессмыслен.
+          if (await workerOnLoginPage(worker)) {
+            throw createQwenAuthNavError({ context: "fetch", cause: error.message });
+          }
         } catch (recoverError) {
           proxyContexts.delete(accountId);
           throw recoverError;
@@ -780,7 +802,7 @@ async function createProxy({ accountId, debug }) {
         // Разрыв цикла: без свежего JWT ретрай — гарантированный 401 и новая
         // рекурсия reload. Отдаём ошибку наверх для ротации аккаунта.
         if (qwenAuthRetryAfterReload(freshToken) !== "retry") {
-          throw new Error("auth-reload не дал свежий JWT (SPA-refresh не сработал) — нужен re-login/ротация");
+          throw createQwenAuthNavError({ context: "fetch", cause: "SPA-refresh не выдал свежий JWT" });
         }
         return await runProxyFetch(worker, { url, body, chatId, timeoutMs, streamIdleTimeoutMs, maxAttempts: 1, alreadyAuthReloaded: true });
       } catch (reloadError) {
@@ -978,6 +1000,10 @@ async function createProxy({ accountId, debug }) {
           }
           if (debug) console.log(`[qwen-proxy:${worker.label}] stream fetch failed before HTTP response; reloading page and retrying`);
           await reloadWorker(worker);
+          // Отозванная сессия: SPA ушёл на /auth — ретрай бессмыслен.
+          if (await workerOnLoginPage(worker)) {
+            throw createQwenAuthNavError({ context: "stream", cause: "redirect на /auth после reload" });
+          }
         } catch (error) {
           lastError = error;
           // Baxia punish-НАВИГАЦИЯ (stream): страница ушла на punish прямо во
@@ -1010,6 +1036,10 @@ async function createProxy({ accountId, debug }) {
           try {
             if (isClosedBrowserError(error)) await recreateWorkerPage(worker);
             else await reloadWorker(worker);
+            // Отозванная сессия: SPA ушёл на /auth — ретрай бессмыслен.
+            if (await workerOnLoginPage(worker)) {
+              throw createQwenAuthNavError({ context: "stream", cause: error.message });
+            }
           } catch (recoverError) {
             proxyContexts.delete(accountId);
             throw recoverError;
@@ -1036,11 +1066,16 @@ async function createProxy({ accountId, debug }) {
         await reloadWorker(worker);
         const freshToken = await waitForFreshQwenToken(worker, { previousToken: authToken, waitMs: 15_000 });
         if (qwenAuthRetryAfterReload(freshToken) !== "retry") {
-          throw new Error("auth-reload не дал свежий JWT (SPA-refresh не сработал) — нужен re-login/ротация");
+          throw createQwenAuthNavError({ context: "fetch", cause: "SPA-refresh не выдал свежий JWT" });
         }
         return await runProxyFetchStream(worker, { url, body, chatId, onRawChunk, timeoutMs, streamFirstContentTimeoutMs, streamIdleTimeoutMs, maxAttempts: 1, alreadyAuthReloaded: true });
       } catch (reloadError) {
         console.warn(`[qwen-proxy:${worker.label}] auth-reload не помог (stream): ${reloadError.message}`);
+        // Отозванная сессия: SPA ушёл на /auth, fetch-контекст уничтожен
+        // навигацией. Голая navigation-ошибка не матчится классификаторами
+        // → аккаунт не маркируется → снова попадает в ротацию (инцидент
+        // 2026-11-29). Эскалируем как auth-ошибку.
+        if (reloadError?.isQwenAuthNavError) throw reloadError;
       }
     }
     // Baxia punish (антибот-капча). Пробуем решить слайдер локально;

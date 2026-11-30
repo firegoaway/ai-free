@@ -71,12 +71,12 @@ describe("applyQwenHealthVerdict: OK не выводит из таймаута (
     assert.equal(a.resetAt, future, "кулдаун НЕ тронут");
   });
 
-  it("UNAUTHORIZED при живом JWT: кулдаун, не invalid (RGV587-семантика)", () => {
+  it("UNAUTHORIZED при живом JWT: invalid (сессия отозвана — инцидент 2026-11-29)", () => {
     addAccount({ id: "acc_flag", token: fakeJwt(Math.floor(Date.now() / 1000) + 86400 * 30), invalid: false });
     applyQwenHealthVerdict("acc_flag", "UNAUTHORIZED");
     const a = loadAccounts()[0];
-    assert.equal(a.invalid, false);
-    assert.ok(a.resetAt, `resetAt установлен, got ${a.resetAt}`);
+    assert.equal(a.invalid, true, "invalid: refresh-токен отозван, живой exp JWT ничего не доказывает");
+    assert.equal(a.resetAt, null, "кулдаун не ставится: слот уходит в перелогин");
   });
 
   it("UNAUTHORIZED при протухшем JWT: честный invalid", () => {
