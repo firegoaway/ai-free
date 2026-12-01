@@ -1,20 +1,21 @@
-fix(qwen): rotation-eligible transient errors + retry state probe after navigation death
+fix(qwen): silent punish detection - solver now runs on timeout-only Baxia hits
 
-Log analysis (01.12, post-smartscreen run): 401-corpses now rotate and
-mark correctly, but "Execution context was destroyed" still killed whole
-requests - two gaps closed:
+User question: "why does it ask ME to solve the captcha instead of
+solving it itself?" Answer found in telemetry audit: 0 solver_result
+events across ALL 373 runs - the solver NEVER fired, because Baxia
+often punishes with a HANGING fetch (qwen_fetch_timeout, no body, no
+navigation, no chunks) which neither isQwenPunishResponse (body-based)
+nor isBaxiaNavigationError (nav-based) could detect. The user-visible
+"Cooldown ~600s" message came from pacing-state cooldown lit by other
+paths, while the solver sat idle.
 
-1. workerLooksLoggedOut wave 2: at the moment the context is destroyed
-   the page.evaluate returns null and the probe defaulted to "not
-   logged out" - corpse escaped as transient, unmarked, retried forever.
-   Now: null state => wait for domcontentloaded + 1.5s settle, re-read
-   URL/localStorage; login page or dead token => honest auth-nav error.
+Fix: silent-punish probe in both fetch paths (text + stream): on
+guarded URLs (chats/new, chat/completions) when status=0 with
+timeout/__fetch_error__ text and zero chunks, run the human-drag slider
+solver BEFORE failing. If a slider is found and solved - cooldown
+cleared, Baxia replays the request. If no slider - do NOT light the
+punish cooldown (likely plain Qwen degradation with TTFT 60-270s);
+hand the timeout up for rotation instead of punishing a healthy
+account.
 
-2. isAccountSwitchEligibleError now exported and covers navigation/
-   transport errors (Execution context destroyed, Target closed,
-   __fetch_error__, qwen_page_evaluate_timeout): the request rotates to
-   the next account instead of dying client-side. Transient errors do
-   NOT mark the slot (marking stays auth/ratelimit/punish-only).
-
-Tests: qwen-rotation-eligible-nav (5); full suite 915 pass / 0 fail.
-Mirrors resynced (architecture + duplicate-inventory green again).
+Full suite 915 pass / 0 fail. Mirrored to plugin-for-vscode.

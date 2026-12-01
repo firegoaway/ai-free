@@ -886,7 +886,24 @@ async function createProxy({ accountId, debug }) {
         console.warn(`[qwen-proxy:${worker.label}] Baxia punish detected — cooldown ${Math.round(backoffMs / 1000)}s (see browser window to solve captcha)`);
       }
     }
-    telemetrySpan(result?.ok ? "ok" : "error", { status: result?.status });
+    // ТИХИЙ punish (инцидент 01.12, text-путь): фетч умер по таймауту без
+    // тела — та же «капча без капчи». Пробуем солвер; слайдера нет → не
+    // караем аккаунт (см. комментарий в стрим-пути).
+    if (
+      isBaxiaGuardedUrl(url)
+      && Number(result?.status) === 0
+      && /qwen_fetch_timeout|__fetch_error__/i.test(String(result?.text || ""))
+    ) {
+      const solveStarted = Date.now();
+      const solved = await trySolvePunishOnWorker(worker, "silent-timeout");
+      telemetry?.record("solver_result", { worker: worker.label, path: "silent-timeout-text", solved, ms: Date.now() - solveStarted });
+      if (solved) {
+        console.warn(`[qwen-proxy:${worker.label}] Baxia slider solved after silent timeout (text) — cooldown cleared`);
+      } else {
+        telemetrySpan("silent_timeout_no_slider", { status: result?.status });
+      }
+    }
+    telemetrySpan(result?.ok ? "ok" : result?.punish ? "punish" : "error", { status: result?.status });
     return result;
   }
 
@@ -1165,6 +1182,32 @@ async function createProxy({ accountId, debug }) {
         telemetry?.record("cooldown", { account: accountId, backoffMs });
         result = { ...result, ok: false, punish: true };
         console.warn(`[qwen-proxy:${worker.label}] Baxia punish detected (stream) — cooldown ${Math.round(backoffMs / 1000)}s`);
+      }
+    }
+    // ТИХИЙ punish (инцидент 01.12 «капча без капчи»): Baxia карает не
+    // punish-телом и не навигацией, а ВИСЯЩИМ fetch — фетч умирает по
+    // таймауту (qwen_fetch_timeout), ни тела, ни ответа. Все 373 прогона
+    // телеметрии: 0 запусков солвера при живых punish-сообщениях юзеру —
+    // детект молчал именно на этом сценарии. Признаки: status 0, таймаут
+    // в тексте, НИ ОДНОГО чанка (sawRawChunk=false), guarded-URL. Даём
+    // солверу шанс: если слайдер на странице есть — решаем; если нет —
+    // честный кулдаун (не слепой ретрай, который только углубляет бан).
+    if (
+      isBaxiaGuardedUrl(url)
+      && Number(result?.status) === 0
+      && !sawRawChunk
+      && /qwen_fetch_timeout|__fetch_error__/i.test(String(result?.text || ""))
+    ) {
+      const solveStarted = Date.now();
+      const solved = await trySolvePunishOnWorker(worker, "silent-timeout");
+      telemetry?.record("solver_result", { worker: worker.label, path: "silent-timeout-stream", solved, ms: Date.now() - solveStarted });
+      if (solved) {
+        console.warn(`[qwen-proxy:${worker.label}] Baxia slider solved after silent timeout (stream) — cooldown cleared`);
+      } else {
+        // Солвер слайдер не нашёл → вероятно, это НЕ punish, а деградация
+        // Qwen (TTFT 60-270с). Кулдаун НЕ зажигаем — отдаём таймаут наверх
+        // как есть (ротация eligible), чтобы не карать честный аккаунт.
+        telemetrySpan("silent_timeout_no_slider", { status: result?.status });
       }
     }
     telemetrySpan(result?.ok ? "ok" : result?.punish ? "punish" : "error", { status: result?.status });
