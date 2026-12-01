@@ -442,26 +442,45 @@ async function createProxy({ accountId, debug }) {
   // ИЛИ localStorage без живого access-токена (qwen_access_token_state /
   // legacy token / логаут-маркер). Сессия отозвана сервером → SPA не может
   // сминти. Возвращает false при любой ошибке чтения (не мучаем страницу).
+  // Wave 2: в момент «Execution context was destroyed» контекст уже мёртв и
+  // evaluate возвращает null — НЕ спешим с false: даём навигации осесть
+  // (страница доехала на логин), ждём domcontentloaded и читаем ПОВТОРНО.
+  // Иначе труп уходит «транзиентом» без маркировки и долбится снова.
   async function workerLooksLoggedOut(worker) {
+    const readState = async () => {
+      try {
+        return await worker.page.evaluate(() => {
+          try {
+            const loggedOut = localStorage.getItem("qwen_token_logged_out_marker");
+            let token = null;
+            let atExpire = null;
+            const raw = localStorage.getItem("qwen_access_token_state");
+            if (raw) {
+              try {
+                const parsed = JSON.parse(raw);
+                token = parsed?.token || null;
+              } catch {}
+            }
+            if (!token) token = localStorage.getItem("token");
+            atExpire = localStorage.getItem("at_expire_time");
+            return { loggedOut, token, atExpire };
+          } catch { return null; }
+        });
+      } catch {
+        return null;
+      }
+    };
     try {
       if (await workerOnLoginPage(worker)) return true;
-      const state = await worker.page.evaluate(() => {
-        try {
-          const loggedOut = localStorage.getItem("qwen_token_logged_out_marker");
-          let token = null;
-          let atExpire = null;
-          const raw = localStorage.getItem("qwen_access_token_state");
-          if (raw) {
-            try {
-              const parsed = JSON.parse(raw);
-              token = parsed?.token || null;
-            } catch {}
-          }
-          if (!token) token = localStorage.getItem("token");
-          atExpire = localStorage.getItem("at_expire_time");
-          return { loggedOut, token, atExpire };
-        } catch { return null; }
-      });
+      let state = await readState();
+      if (state === null) {
+        // Контекст уничтожен навигацией (вероятно, на страницу входа):
+        // ждём, пока страница оседлится, и читаем повторно.
+        try { await worker.page.waitForLoadState("domcontentloaded", { timeout: 8_000 }); } catch {}
+        await new Promise((r) => setTimeout(r, 1_500));
+        if (await workerOnLoginPage(worker)) return true;
+        state = await readState();
+      }
       if (!state) return false;
       if (state.loggedOut) return true;
       if (state.token && state.atExpire) {

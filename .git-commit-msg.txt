@@ -1,26 +1,20 @@
-fix(qwen): Streaming Error cascade day 2 - smartscreen in real entrypoint, honest corpse marking, mint write-verification
+fix(qwen): rotation-eligible transient errors + retry state probe after navigation death
 
-User log analysis (01.12, QWEN_TELEMETRY=1 run): no [smartscreen] line at
-all + corpses retried indefinitely + "JWT quietly refreshed" followed by
-401. Three root causes:
+Log analysis (01.12, post-smartscreen run): 401-corpses now rotate and
+mark correctly, but "Execution context was destroyed" still killed whole
+requests - two gaps closed:
 
-1. smartscreen lived ONLY in api/server.mjs, but `npm run server` boots
-   bin/deepseek.mjs -> runWindowApp (window-app/server.mjs) - the loop
-   never started. Now started in window-app/server.mjs too (after
-   listen, logConsole-wired, stopped on shutdown).
+1. workerLooksLoggedOut wave 2: at the moment the context is destroyed
+   the page.evaluate returns null and the probe defaulted to "not
+   logged out" - corpse escaped as transient, unmarked, retried forever.
+   Now: null state => wait for domcontentloaded + 1.5s settle, re-read
+   URL/localStorage; login page or dead token => honest auth-nav error.
 
-2. "Execution context was destroyed" (revoked session, worker nav)
-   escaped as a raw transient error - slot never marked, every request
-   hammered the same corpse. New workerLooksLoggedOut() state probe
-   (login-page URL OR qwen_token_logged_out_marker OR dead
-   qwen_access_token_state/at_expire_time): transient error + logged-out
-   state => createQwenAuthNavError => honest invalid + rotation.
+2. isAccountSwitchEligibleError now exported and covers navigation/
+   transport errors (Execution context destroyed, Target closed,
+   __fetch_error__, qwen_page_evaluate_timeout): the request rotates to
+   the next account instead of dying client-side. Transient errors do
+   NOT mark the slot (marking stays auth/ratelimit/punish-only).
 
-3. False revival: refreshQwenAccountAuthFromProfile accepted a SPA mint
-   even when the server had revoked the session (reads OK, writes 401) -
-   slot "revived" and returned as a corpse after 6h cooldown. Mint is now
-   WRITE-verified via a real createChat probe before the slot is updated;
-   failed verification => honest error => rotation + re-login.
-
-Mirrored to plugin-for-vscode. Full suite 910 pass / 0 fail. Live-verified:
-npm run server boots with [smartscreen] banner.
+Tests: qwen-rotation-eligible-nav (5); full suite 915 pass / 0 fail.
+Mirrors resynced (architecture + duplicate-inventory green again).

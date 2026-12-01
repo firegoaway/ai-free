@@ -80,8 +80,12 @@ function qwenRateLimitHours(error) {
 
 // Единая точка маркировки pool-аккаунта по ошибке апстрима (стрим и non-stream).
 // Ошибки, при которых имеет смысл попробовать ДРУГОЙ аккаунт сразу:
-// auth-сбой и rate-limit. Сетевые/антибот — не переключаем (серверная сторона).
-function isAccountSwitchEligibleError(error) {
+// auth-сбой, rate-limit, и навигационные/transient-браузерные (страница
+// воркера сломана навигацией — другой аккаунт = другой браузер; инцидент
+// 01.12: «Execution context destroyed» убивал запрос вместо ротации).
+// ВНИМАНИЕ: transient НЕ маркирует слот (маркировка только в
+// markQwenAccountOnUpstreamError для auth/ratelimit/punish).
+export function isAccountSwitchEligibleError(error) {
   if (isQwenAuthErrorByMessage(error)) return true;
   if (isQwenRateLimitError(error)) return true;
   // Baxia punish карает профиль аккаунта (per-account кулдаун) — запрос
@@ -89,6 +93,10 @@ function isAccountSwitchEligibleError(error) {
   if (error?.code === "QWEN_ANTIBOT_PUNISH") return true;
   const msg = String(error?.message || "");
   if (/empty.?upstream.?stream|no response content before timeout/i.test(msg)) return true;
+  // Нavigационные/транспортные: воркер умер на отозванной сессии ДО тела
+  // ответа (обычно конвертируется в QwenAuthNavError выше по стеку, но
+  // raw-варианты и __fetch_error__ тоже заслуживают ротации, не смерти).
+  if (/Execution context was destroyed|most likely because of a navigation|Target closed|Page closed|Context closed|__fetch_error__|qwen_page_evaluate_timeout/i.test(msg)) return true;
   return false;
 }
 
