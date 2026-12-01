@@ -115,6 +115,20 @@ const isDirectRun = process.argv[1]
 if (isDirectRun) {
   const server = startOpenAICompatServer();
 
+  // Smartscreen: фоновый перелогин пула Qwen ДО суточной смерти сессий —
+  // пул всегда свежий, ротация бесшовная (сессии живут ~24ч, probe 30.11).
+  // unref-цикл: не держит процесс, не блокирует запуск. QWEN_SMARTSCREEN=0 — off.
+  try {
+    const { startSmartScreenLoop } = await import("../src/providers/qwen/smartscreen.mjs");
+    const smartScreen = startSmartScreenLoop();
+    if (smartScreen.started) {
+      process.once("SIGINT", () => smartScreen.stop?.());
+      process.once("SIGTERM", () => smartScreen.stop?.());
+    }
+  } catch (e) {
+    console.warn("[smartscreen] не запустился (не критично):", e?.message);
+  }
+
   // Graceful shutdown.
   process.once("SIGINT", () => { server.close(() => process.exit(0)); });
   process.once("SIGTERM", () => { server.close(() => process.exit(0)); });

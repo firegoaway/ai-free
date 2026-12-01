@@ -1,19 +1,20 @@
-fix(qwen): cut Streaming Error cascade - skip useless refresh on revoked sessions + preventive daily re-login
+feat(qwen): smartscreen - built-in background pool re-login inside run server
 
-Root cause (probe data 30.11-01.12): sessions live ~24h, then server
-revokes refresh token while access-JWT exp stays valid for weeks. 23/24
-pool slots were dead-but-marked-live; each request burned 40s+ per
-corpse (auth-reload 15s + silent-refresh 25s) x rotation attempts,
-producing 3-4 console errors per request (client-visible "Streaming
-Error").
+Solves "login dies daily, Streaming Error cascade every morning": the
+server now keeps the pool fresh itself, no external scheduler needed.
 
-- makeQwenAccountRefreshClient: QwenAuthNavError now short-circuits
-  BEFORE silent refresh - SPA already failed to mint on live reload,
-  refresh from same profile is provably useless; rotation starts
-  immediately (saves ~25s per dead slot)
-- scripts/daily-relogin-scheduler.mjs: preventive re-login BEFORE the
-  24h death (60min lead), strictly sequential (one browser at a time,
-  anti-load incident 30.11), anti-RGV587 gap between logins (10min),
-  limit 2 per pass. Pure planning functions tested.
-- tests: qwen-refresh-skip-revoked (2), qwen-daily-relogin-scheduler (3);
-  full suite 903 pass / 0 fail
+- src/providers/qwen/smartscreen.mjs: background loop started alongside
+  the server (api/server.mjs direct-run). Every 15min checks slot ages
+  (auth.json savedAt) and re-logs accounts BEFORE the ~24h session
+  death (120min lead). Invalid corpses first, then oldest. Strictly
+  sequential: one headless browser at a time, 10min gap between logins
+  (anti-RGV587 batch-login risk), 1 login per tick. Retry TTL 3h on
+  failure (own attempt store - autoLoginQwenAccount's per-process dedup
+  would block server-lifetime re-logins).
+- unref'd timers: loop never holds the process alive (tests/CLI exit
+  normally; server listen holds it); SIGINT/SIGTERM stop the loop.
+- Env knobs: QWEN_SMARTSCREEN=0 (off), _INTERVAL_MIN, _LEAD_MIN,
+  _LIMIT, _GAP_MIN.
+- Mirrored to plugin-for-vscode. Tests: qwen-smartscreen (7);
+  full suite 910 pass / 0 fail. Live-verified: server boots, smartscreen
+  banner logged, /v1/models responds.
