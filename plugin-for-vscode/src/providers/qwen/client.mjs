@@ -526,16 +526,39 @@ export class QwenChatClient {
         inlineChars: split.inlineChars,
         parts: split.fileParts.length,
       });
-      // Мульти-файл «переливом»: первый txt до QWEN_CONTEXT_FILE_MAX_CHARS,
-      // излишек — в _2, _3… Порядок частей = порядок истории.
-      const attachments = await uploadQwenContextFiles({
-        proxyApiPost: (path, apiBody) => proxy.proxyApiPost({ path, body: apiBody, chatId }),
-        parts: split.fileParts,
-      });
-      promptToUse = split.inline;
-      contextFiles = attachments;
-      if (this.debug) {
-        console.log(`[qwen] context moved to ${attachments.length} file(s): ${split.fileChars} chars total; inline left: ${split.inlineChars}`);
+      // Инцидент 01.12 «getstsToken returned no file_id» ×N: файл-оффлоад
+      // падал (401-в-200 на файловых эндпоинтах) и УБИВАЛ запрос целиком —
+      // при живом аккаунте и пройденном createChat. Теперь деградируем:
+      // промпт уходит inline, урезанный до безопасного ~117К (порог
+      // punish-стаба ~118К); хвост отбрасывается с маркером. Плохой ответ
+      // лучше нулевого. Auth-ошибка при этом НЕ глотается: она пробрасывается
+      // наверх (ротация должна увидеть 401) — глотаем только её «мягкие»
+      // транспортные последствия для ЭТОГО запроса.
+      try {
+        // Мульти-файл «переливом»: первый txt до QWEN_CONTEXT_FILE_MAX_CHARS,
+        // излишек — в _2, _3… Порядок частей = порядок истории.
+        const attachments = await uploadQwenContextFiles({
+          proxyApiPost: (path, apiBody) => proxy.proxyApiPost({ path, body: apiBody, chatId }),
+          parts: split.fileParts,
+        });
+        promptToUse = split.inline;
+        contextFiles = attachments;
+        if (this.debug) {
+          console.log(`[qwen] context moved to ${attachments.length} file(s): ${split.fileChars} chars total; inline left: ${split.inlineChars}`);
+        }
+      } catch (uploadError) {
+        if (uploadError?.isQwenSessionExpired || uploadError?.isAuthError) throw uploadError;
+        console.warn(`[qwen] context-file upload failed (${uploadError?.message}) — деградация на inline-режим`);
+        providerLogger.warn("provider.qwen.context_file", {
+          operation: "fallback_inline",
+          error: String(uploadError?.message || "").slice(0, 200),
+        });
+        const INLINE_SAFE_CHARS = Number(process.env.QWEN_CONTEXT_INLINE_SAFE_CHARS || 117_000);
+        if (promptToUse.length > INLINE_SAFE_CHARS) {
+          const cut = promptToUse.length - INLINE_SAFE_CHARS;
+          promptToUse = `${promptToUse.slice(0, INLINE_SAFE_CHARS)}\n\n[...промпт урезан на ${cut} символов: файл-оффлоад недоступен...]`;
+        }
+        contextFiles = null;
       }
     }
 

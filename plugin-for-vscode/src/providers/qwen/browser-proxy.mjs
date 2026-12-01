@@ -23,7 +23,7 @@ import { resolveQwenStreamTimeouts } from "./stream-timeouts.mjs";
 import { isQwenPunishResponse, startQwenPunishCooldown, clearQwenPunishCooldown, createQwenPunishError, qwenAntibotCooldownRemainingMs } from "./request-pacing.mjs";
 import { resolveBaxiaSolverConfig, trySolveBaxiaOnPage, isBaxiaPunishUrl, isBaxiaNavigationError, isBaxiaGuardedUrl } from "./baxia-solver.mjs";
 import { shouldRecordTelemetry, createTelemetryRecorder } from "./telemetry-recorder.mjs";
-import { createQwenAuthNavError } from "./session-errors.mjs";
+import { createQwenAuthNavError, createQwenSessionExpiredError } from "./session-errors.mjs";
 
 const proxyContexts = new Map(); // accountId -> { promise }
 const QWEN_NAV_TIMEOUT_MS = Number(process.env.QWEN_NAV_TIMEOUT_MS || 90_000);
@@ -1343,6 +1343,20 @@ async function createProxy({ accountId, debug }) {
         },
         { path, body, timeoutMs },
       ));
+      // Инцидент 01.12 «getstsToken returned no file_id»: файловые эндпоинты
+      // отдают 401-в-200 (unauthorized в JSON при HTTP 200) — тот же конверт
+      // Qwen, что и в createChat, но этот путь был без самолечения и без
+      // честной классификации: наверх улетало "no file_id" (не auth), слот
+      // не помечался, ротация не понимала причину. 272КБ-промпт Hermes
+      // оффлоадится файлом на КАЖДЫЙ запрос — падение было постоянным.
+      if (res?.ok && res.json && res.json.success === false && /unauthorized/i.test(String(res.json?.data?.code ?? ""))) {
+        throw createQwenSessionExpiredError({
+          code: "unauthorized",
+          details: String(res.json?.data?.details ?? "401 Не авторизован").slice(0, 200),
+          context: `api POST ${path}`,
+        });
+      }
+      return res;
     },
     // Same-origin GET к API chat.qwen.ai из контекста страницы — для чтения
     // истории чата (harvest сохранённого ответа после обрыва стрима).
