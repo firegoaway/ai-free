@@ -310,6 +310,12 @@ export function makeQwenAccountRefreshClient(qwenAccountId, { refreshFromProfile
   return async (error) => {
     const { isQwenAuthError } = await import("../src/providers/qwen/auth-manager.mjs");
     if (!isQwenAuthError(error)) throw error;
+    // QwenAuthNavError = сессия ОТЗВАНА сервером (refresh: «Токен отозван»,
+    // SPA-минт уже не сработал при live reload воркера). Silent refresh из
+    // того же профиля доказанно бесполезен — это ещё ~25с ожидания трупа
+    // (инцидент 01.12: 24 суточных трупа × reload+refresh = минуты и
+    // каскад Streaming Error на каждый запрос). Сразу наверх для ротации.
+    if (error?.isQwenAuthNavError) throw error;
     qwenClients.delete(qwenAccountId);
     if (qwenAccountId !== "default") {
       try {

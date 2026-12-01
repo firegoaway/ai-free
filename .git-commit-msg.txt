@@ -1,20 +1,19 @@
-feat(qwen): session-lifetime write-probe - diagnostic telemetry for revoked-session investigation
+fix(qwen): cut Streaming Error cascade - skip useless refresh on revoked sessions + preventive daily re-login
 
-Problem (2026-11-29/30): health-check reads /chats (alive even for
-revoked sessions) but createChat write-path fails; server revokes
-refresh tokens ("Token has been revoked") while access-JWT exp stays
-valid for weeks. Live probe finding: acc with 53-day-old login and
-29-day-future token exp was UNAUTHORIZED on write.
+Root cause (probe data 30.11-01.12): sessions live ~24h, then server
+revokes refresh token while access-JWT exp stays valid for weeks. 23/24
+pool slots were dead-but-marked-live; each request burned 40s+ per
+corpse (auth-reload 15s + silent-refresh 25s) x rotation attempts,
+producing 3-4 console errors per request (client-visible "Streaming
+Error").
 
-scripts/session-lifetime-probe.mjs:
-- write-probe replicating the REAL createChat path (proxy worker,
-  SPA-mint wait, signed fetch) - data matches production traffic
-- records loginAgeMin (auth.json savedAt), tokenAliveMin, verdict
-  (OK/UNAUTHORIZED/PUNISH/RATELIMIT/ERROR) to telemetry/session-probe.jsonl
-- PUNISH classified separately from ERROR (RGV587/_____tmd_____ stubs)
-- PURE DIAGNOSTIC: never mutates account slots (no invalid/resetAt marks)
-- CLI: --accounts filter, --interval-min, --once, --limit
-
-Tests: test/qwen-session-lifetime-probe.test.mjs (13 tests, full
-suite 898 pass / 0 fail). Pitfall fixed: glob acc_*/auth.json inside
-a JS block comment closed the comment early (syntax error).
+- makeQwenAccountRefreshClient: QwenAuthNavError now short-circuits
+  BEFORE silent refresh - SPA already failed to mint on live reload,
+  refresh from same profile is provably useless; rotation starts
+  immediately (saves ~25s per dead slot)
+- scripts/daily-relogin-scheduler.mjs: preventive re-login BEFORE the
+  24h death (60min lead), strictly sequential (one browser at a time,
+  anti-load incident 30.11), anti-RGV587 gap between logins (10min),
+  limit 2 per pass. Pure planning functions tested.
+- tests: qwen-refresh-skip-revoked (2), qwen-daily-relogin-scheduler (3);
+  full suite 903 pass / 0 fail
