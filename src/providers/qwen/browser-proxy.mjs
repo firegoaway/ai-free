@@ -438,6 +438,43 @@ async function createProxy({ accountId, debug }) {
     }
   }
 
+  // Стейт-проверка «воркер разлогинен» (инцидент 01.12): страница на логине,
+  // ИЛИ localStorage без живого access-токена (qwen_access_token_state /
+  // legacy token / логаут-маркер). Сессия отозвана сервером → SPA не может
+  // сминти. Возвращает false при любой ошибке чтения (не мучаем страницу).
+  async function workerLooksLoggedOut(worker) {
+    try {
+      if (await workerOnLoginPage(worker)) return true;
+      const state = await worker.page.evaluate(() => {
+        try {
+          const loggedOut = localStorage.getItem("qwen_token_logged_out_marker");
+          let token = null;
+          let atExpire = null;
+          const raw = localStorage.getItem("qwen_access_token_state");
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw);
+              token = parsed?.token || null;
+            } catch {}
+          }
+          if (!token) token = localStorage.getItem("token");
+          atExpire = localStorage.getItem("at_expire_time");
+          return { loggedOut, token, atExpire };
+        } catch { return null; }
+      });
+      if (!state) return false;
+      if (state.loggedOut) return true;
+      if (state.token && state.atExpire) {
+        const expMs = Number(state.atExpire);
+        if (Number.isFinite(expMs) && expMs > Date.now() + 30_000) return false; // живой токен — не логаут
+      }
+      if (!state.token && !state.atExpire) return true; // пустой стейт после минта = разлогин
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   if (debug) {
     // Фильтр шума: console.groupEnd с именем «Error» из Qwen-овского JS (это
     // просто метка группы, не реальная ошибка), Mixed Content для favicon,
@@ -749,6 +786,13 @@ async function createProxy({ accountId, debug }) {
         }
       } catch (error) {
         lastError = error;
+        // Инцидент 01.12 (text-путь): отозванная сессия валится transient-
+        // ошибкой до тела ответа; URL-чек после reload не успевает. Стейт-
+        // проверка: страница на логине / токен умер → честный auth-nav-эррор,
+        // иначе слот не помечается и труп долбится каждым запросом.
+        if (isTransientBrowserError(error) && await workerLooksLoggedOut(worker)) {
+          throw createQwenAuthNavError({ context: "fetch", cause: `${error.message.slice(0, 80)} (страница на логине/токен умер)` });
+        }
         // Baxia punish-НАВИГАЦИЯ: страница ушла на /_____tmd_____/punish во
         // время fetch → «Execution context was destroyed». Проверяем URL
         // ДО reloadWorker (он сбрасывает URL) и до слепого ретрая: re-POST в
@@ -1006,6 +1050,15 @@ async function createProxy({ accountId, debug }) {
           }
         } catch (error) {
           lastError = error;
+          // Инцидент 01.12: отозванная сессия при закрытии воркера валится
+          // «Execution context was destroyed» ещё ДО тела ответа; URL-проверка
+          // выше не срабатывает (страница закрылась/навигация не завершилась).
+          // Проверяем стейт после падения: страница на логине или localStorage
+          // без живого токена = труп → честный auth-nav-эррор для ротации
+          // (иначе слот НЕ помечается и долбится снова каждым запросом).
+          if (isTransientBrowserError(error) && await workerLooksLoggedOut(worker)) {
+            throw createQwenAuthNavError({ context: "stream", cause: `${error.message.slice(0, 80)} (страница на логине/токен умер)` });
+          }
           // Baxia punish-НАВИГАЦИЯ (stream): страница ушла на punish прямо во
           // время fetch → «Execution context was destroyed». До слепого
           // ретрая проверяем URL страницы (reloadWorker его сбрасывает).

@@ -1,20 +1,26 @@
-feat(qwen): smartscreen - built-in background pool re-login inside run server
+fix(qwen): Streaming Error cascade day 2 - smartscreen in real entrypoint, honest corpse marking, mint write-verification
 
-Solves "login dies daily, Streaming Error cascade every morning": the
-server now keeps the pool fresh itself, no external scheduler needed.
+User log analysis (01.12, QWEN_TELEMETRY=1 run): no [smartscreen] line at
+all + corpses retried indefinitely + "JWT quietly refreshed" followed by
+401. Three root causes:
 
-- src/providers/qwen/smartscreen.mjs: background loop started alongside
-  the server (api/server.mjs direct-run). Every 15min checks slot ages
-  (auth.json savedAt) and re-logs accounts BEFORE the ~24h session
-  death (120min lead). Invalid corpses first, then oldest. Strictly
-  sequential: one headless browser at a time, 10min gap between logins
-  (anti-RGV587 batch-login risk), 1 login per tick. Retry TTL 3h on
-  failure (own attempt store - autoLoginQwenAccount's per-process dedup
-  would block server-lifetime re-logins).
-- unref'd timers: loop never holds the process alive (tests/CLI exit
-  normally; server listen holds it); SIGINT/SIGTERM stop the loop.
-- Env knobs: QWEN_SMARTSCREEN=0 (off), _INTERVAL_MIN, _LEAD_MIN,
-  _LIMIT, _GAP_MIN.
-- Mirrored to plugin-for-vscode. Tests: qwen-smartscreen (7);
-  full suite 910 pass / 0 fail. Live-verified: server boots, smartscreen
-  banner logged, /v1/models responds.
+1. smartscreen lived ONLY in api/server.mjs, but `npm run server` boots
+   bin/deepseek.mjs -> runWindowApp (window-app/server.mjs) - the loop
+   never started. Now started in window-app/server.mjs too (after
+   listen, logConsole-wired, stopped on shutdown).
+
+2. "Execution context was destroyed" (revoked session, worker nav)
+   escaped as a raw transient error - slot never marked, every request
+   hammered the same corpse. New workerLooksLoggedOut() state probe
+   (login-page URL OR qwen_token_logged_out_marker OR dead
+   qwen_access_token_state/at_expire_time): transient error + logged-out
+   state => createQwenAuthNavError => honest invalid + rotation.
+
+3. False revival: refreshQwenAccountAuthFromProfile accepted a SPA mint
+   even when the server had revoked the session (reads OK, writes 401) -
+   slot "revived" and returned as a corpse after 6h cooldown. Mint is now
+   WRITE-verified via a real createChat probe before the slot is updated;
+   failed verification => honest error => rotation + re-login.
+
+Mirrored to plugin-for-vscode. Full suite 910 pass / 0 fail. Live-verified:
+npm run server boots with [smartscreen] banner.

@@ -414,6 +414,43 @@ async function captureQwenAuthFromContext(context, authFile, profileDir, { waitM
 // (last-writer-wins сносит refresh_token — так умерли 5 профилей 29.09).
 // ПРИОРИТЕТ 2 (fallback): отдельный headless Chromium, только если прокси
 // этого аккаунта не запущен.
+// Write-верификация минта (инцидент 01.12): SPA может сминтить JWT по
+// отозванной сервером сессии; чтения (/chats) при этом живут, падает только
+// запись (createChat). Проба повторяет тело createChat и классифицирует по
+// JSON-телу (401-в-200 — стандартный конверт Qwen). НЕ мутирует слот.
+async function proxyVerifyMintViaProxy(proxyModule, accountId) {
+  try {
+    const proxy = await proxyModule.getQwenBrowserProxy({ accountId });
+    const result = await proxy.proxyFetch({
+      url: "https://chat.qwen.ai/api/v2/chats/new",
+      body: JSON.stringify({
+        title: "refresh verification",
+        models: [process.env.QWEN_PROBE_MODEL || "qwen3-max"],
+        chat_mode: "normal",
+        chat_type: "t2t",
+        timestamp: Date.now(),
+        project_id: "",
+      }),
+      chatId: null,
+      timeoutMs: 30_000,
+      streamIdleTimeoutMs: 5_000,
+      maxAttempts: 1,
+    });
+    const text = String(result?.text || "");
+    if (result?.ok && !/"code"\s*:\s*"unauthorized"/i.test(text)) {
+      return { ok: true };
+    }
+    if (/"code"\s*:\s*"unauthorized"/i.test(text) || result?.status === 401) {
+      return { ok: false, reason: "createChat 401 после минта" };
+    }
+    // Транспортный сбой пробы НЕ доказывает смерть сессии — не блокируем
+    // обновление слота (минт формально жив), пусть решает следующий запрос.
+    return { ok: true };
+  } catch {
+    return { ok: true };
+  }
+}
+
 export async function refreshQwenAccountAuthFromProfile(accountId) {
   // 1) Живой прокси уже открыл профиль — просим его перезагрузиться и
   //    ДОЖДАТЬСЯ свежий JWT (см. reloadForAuth: ждёт exp > previous + 30s).
@@ -430,6 +467,15 @@ export async function refreshQwenAccountAuthFromProfile(accountId) {
       const token = await proxy.reloadForAuth({ previousToken: account?.token || null, waitMs: 25_000 });
       const { qwenJwtExp } = await import("./browser-proxy.mjs");
       if (token && qwenJwtExp(token) > Date.now() / 1000 + 30) {
+        // Инцидент 01.12 «ложное воскрешение»: SPA минтит JWT по отозванной
+        // сессии (минт локально проходит), а сервер сессию уже убил —
+        // createChat отвечает 401 «Не авторизован». Прежде чем обновлять
+        // слот, ВЕРИФИЦИРУЕМ минт настоящей write-пробой (GET /chats?page_size=1
+        // жив и у отозванных — годится только createChat-класс записи).
+        const probe = await proxyVerifyMintViaProxy(proxyModule, accountId);
+        if (!probe.ok) {
+          throw new Error(`живой минт не прошёл write-верификацию (${probe.reason}) — сессия отозвана, нужен re-login`);
+        }
         const { updateAccountFromProfile } = await import("./account-store.mjs");
         const { slotSyncPayload } = await import("./browser-proxy.mjs");
         // атомарно: токен + свежие куки прокси-контекста (полусвежий слот — бомба)

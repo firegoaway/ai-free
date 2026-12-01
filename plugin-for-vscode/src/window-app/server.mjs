@@ -2392,6 +2392,23 @@ export async function runWindowApp({
     console.log("Window opening disabled. Console logging is enabled. Press Ctrl+C to stop.");
   }
 
+  // Smartscreen: фоновый перелогин пула Qwen ДО суточной смерти сессий
+  // (~24ч lifespan, probe 30.11-01.12) — пул всегда свежий, ротация
+  // бесшовная. Каскад Streaming Error 01.12 был из-за того, что smartscreen
+  // жил только в api/server.mjs, а npm run server стартует window-app.
+  // unref-цикл: не держит процесс, не блокирует запуск; QWEN_SMARTSCREEN=0 — off.
+  try {
+    const { startSmartScreenLoop } = await import("../providers/qwen/smartscreen.mjs");
+    const smartScreen = startSmartScreenLoop({
+      log: (message) => logConsole(`[smartscreen] ${message}`.replace("[smartscreen] ", "")),
+    });
+    if (smartScreen.started) {
+      registerShutdownServerCloser((done) => { smartScreen.stop?.(); done(); });
+    }
+  } catch (e) {
+    logConsole(`[smartscreen] не запустился (не критично): ${e?.message}`);
+  }
+
   // Graceful shutdown: Ctrl+C, кнопка «Выход» в UI, POST /api/shutdown.
   let shuttingDown = false;
   const shutdown = (signal) => {
